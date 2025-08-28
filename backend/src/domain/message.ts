@@ -1,0 +1,20 @@
+export type Message = {
+  id: string;
+  convId: string;
+  from: string;
+  to: string;
+  text?: string;
+  attachments?: unknown;
+  replyToId?: string;
+  createdAt: number;
+  deliveredAt?: number;
+  seenAt?: number;
+  // Deletion flags: per-participant soft-delete timestamps
+  // If set for a side, that participant should see a tombstone instead of content
+  deletedForFrom?: number;
+  deletedForTo?: number;
+  // Edit flag
+  editedAt?: number;
+};
+
+

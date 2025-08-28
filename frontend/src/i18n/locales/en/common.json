@@ -1,0 +1,13 @@
+{
+  "appTitle": "Chat App",
+  "hello": "Hello",
+  "theme": {
+    "toggle": "Toggle theme",
+    "light": "Light",
+    "dark": "Dark"
+  },
+  "language": {
+    "en": "English",
+    "ar": "Arabic"
+  }
+}
