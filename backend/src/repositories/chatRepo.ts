@@ -57,9 +57,9 @@ export async function getMessageById(messageId: string): Promise<Message | null>
   return (data && Object.keys(data).length > 0 ? (data as any) : null);
 }
 
-export async function softDeleteMessage(messageId: string, who: 'from' | 'to', ts: number): Promise<void> {
+export async function softDeleteMessage(messageId: string, who: 'from' | 'to', ts: number, deletedBy: string): Promise<void> {
   const field = who === 'from' ? 'deletedForFrom' : 'deletedForTo';
-  await redis.hset(msgKey(messageId), { [field]: ts } as any);
+  await redis.hset(msgKey(messageId), { [field]: ts, deletedBy } as any);
 }
 
 export async function editMessageText(messageId: string, newText: string, ts: number): Promise<void> {

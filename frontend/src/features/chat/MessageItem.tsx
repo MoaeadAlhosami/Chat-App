@@ -1,5 +1,5 @@
-import { List, Modal, Button, Tooltip, Dropdown } from 'antd';
-import { useRef, useState, useMemo } from 'react';
+import { List, Tooltip, Dropdown, Image } from 'antd';
+import { useRef, useMemo } from 'react';
 import { useIntersectionObserver } from '../../utils/useIntersectionObserver';
 import type { ChatMessage } from './api';
 import { http } from '../../config/http';
@@ -18,6 +18,8 @@ type Props = {
   m: ChatMessage;
   isOwn: boolean;
   currentUserId: string;
+  currentUsername?: string;
+  peerUsername?: string;
   convId: string;
   onSeen: (messageId: string, convId: string) => Promise<void>;
   selectionMode?: boolean;
@@ -26,11 +28,9 @@ type Props = {
   highlightQuery?: string;
 };
 
-export default function MessageItem({ m, isOwn, convId, onSeen, selectionMode, selected, onToggleSelect, highlightQuery }: Props) {
+export default function MessageItem({ m, isOwn, convId, onSeen, selectionMode, selected, onToggleSelect, highlightQuery, currentUserId, currentUsername, peerUsername }: Props) {
   const ref = useRef<HTMLDivElement | null>(null);
   const qc = useQueryClient();
-  const [previewOpen, setPreviewOpen] = useState(false);
-  const [previewIndex, setPreviewIndex] = useState(0);
   
   // Get original message if this is a reply
   const originalMessage = useMemo(() => {
@@ -53,13 +53,7 @@ export default function MessageItem({ m, isOwn, convId, onSeen, selectionMode, s
     }
   };
 
-  const imageItems = useMemo(() => {
-    const list = (m.attachments || []).filter(a => a.mime?.startsWith('image/'));
-    return list.map(a => ({
-      url: (a.url?.startsWith('http') ? a.url : (baseURL.replace(/\/$/, '') + a.url)),
-      name: a.name || a.url?.split('/').pop() || 'image'
-    }));
-  }, [m.attachments]);
+
 
   useIntersectionObserver(ref, () => {
     if (!isOwn && !m.seenAt) {
@@ -81,8 +75,11 @@ export default function MessageItem({ m, isOwn, convId, onSeen, selectionMode, s
     }
   }, { root: null, threshold: 0.6 });
 
-  const meId = localStorage.getItem('me_id') || '';
+  const meId = currentUserId || (localStorage.getItem('me_id') || '');
   const isDeletedForMe = (meId === m.from ? m.deletedForFrom : m.deletedForTo) ? true : false;
+  const deletedByLabel = m.deletedBy
+    ? (m.deletedBy === meId ? (currentUsername || 'You') : (peerUsername || 'Peer'))
+    : 'Someone';
 
   const isDeletedBoth = !!(m.deletedForFrom && m.deletedForTo);
   const isMedia = !!(m.attachments && m.attachments.length);
@@ -110,10 +107,11 @@ export default function MessageItem({ m, isOwn, convId, onSeen, selectionMode, s
       try {
         const a = (m.attachments || [])[0];
         if (!a) return;
-        const absoluteUrl = (a.url?.startsWith('http') ? a.url : (baseURL.replace(/\/$/, '') + a.url));
+        const fileName = a.name || a.url?.split('/').pop() || 'file';
+        const fileOnly = (a.url?.split('/').pop() || '').trim();
+        const downloadUrl = `${baseURL.replace(/\/$/, '')}${API.download.file(encodeURIComponent(fileOnly), fileName)}`;
         const link = document.createElement('a');
-        link.href = absoluteUrl;
-        link.download = a.name || absoluteUrl.split('/').pop() || 'file';
+        link.href = downloadUrl;
         link.target = '_blank';
         link.click();
       } catch {}
@@ -135,7 +133,7 @@ export default function MessageItem({ m, isOwn, convId, onSeen, selectionMode, s
         ) : null}
 
         {isDeletedForMe ? (
-          <div className="text-xs italic opacity-70">This message was deleted</div>
+          <div className="text-xs italic opacity-70">Deleted by {deletedByLabel}</div>
         ) : (
           <>
         {m.replyToId && originalMessage ? (
@@ -144,7 +142,7 @@ export default function MessageItem({ m, isOwn, convId, onSeen, selectionMode, s
             className="mb-1 pl-2 border-l-2 border-white/60 text-[12px] opacity-90 max-h-14 overflow-hidden cursor-pointer hover:opacity-100 hover:bg-white/10 rounded transition-all"
           >
             <div className="font-semibold mb-1">
-              {originalMessage.from === (localStorage.getItem('me_id') || '') ? 'You' : 'Peer'}
+              {originalMessage.from === meId ? (currentUsername || 'You') : (peerUsername || 'Peer')}
             </div>
             <div className="whitespace-pre-wrap break-words text-ellipsis line-clamp-2">
               {originalMessage.text 
@@ -171,37 +169,118 @@ export default function MessageItem({ m, isOwn, convId, onSeen, selectionMode, s
           </div>
         ) : null}
         {m.attachments?.length ? (
-          <div className="mt-1 flex flex-col gap-1">
-            {m.attachments.map((a, idx) => {
-              const absoluteUrl = (a.url?.startsWith('http') ? a.url : (baseURL.replace(/\/$/, '') + a.url));
-              const fileName = a.name || a.url?.split('/').pop() || 'file';
-              // const downloadUrl = `${baseURL.replace(/\/$/, '')}/download/${encodeURIComponent(a.url?.split('/').pop() || '')}?name=${encodeURIComponent(fileName)}`;
+          <div className="mt-2">
+            {(() => {
+              const images = m.attachments.filter(a => a.mime?.startsWith('image/'));
+              const videos = m.attachments.filter(a => a.mime?.startsWith('video/'));
+              const audios = m.attachments.filter(a => a.mime?.startsWith('audio/'));
+              const files = m.attachments.filter(a => !a.mime?.startsWith('image/') && !a.mime?.startsWith('video/') && !a.mime?.startsWith('audio/'));
 
               return (
-                <div key={idx} className="flex items-center gap-2">
-                  {a.mime?.startsWith('image/') ? (
-                    <img
-                      src={absoluteUrl}
-                      alt={fileName}
-                      className="max-w-[220px] rounded cursor-zoom-in"
-                      onClick={() => {
-                        const i = imageItems.findIndex(it => it.url === absoluteUrl);
-                        setPreviewIndex(i >= 0 ? i : 0);
-                        setPreviewOpen(true);
-                      }}
-                    />
-                  ) : a.mime?.startsWith('audio/') ? (
-                    <AudioPlayer src={absoluteUrl} />
-                  ) : a.mime?.startsWith('video/') ? (
-                    <video src={absoluteUrl} controls className="max-w-[220px] rounded" />
-                  ) : (
-                    <a href={absoluteUrl} target="_blank" rel="noreferrer" className="text-xs underline">
-                      {fileName}
-                    </a>
+                <>
+                  {/* Images in grid */}
+                  {images.length > 0 && (
+                    <Image.PreviewGroup>
+                      <div className={`grid gap-1 mb-2 ${
+                        images.length === 1 ? 'grid-cols-1' :
+                        images.length === 2 ? 'grid-cols-2' :
+                        images.length === 3 ? 'grid-cols-2' :
+                        'grid-cols-2'
+                      } max-w-[280px]`}>
+                        {images.map((a, idx) => {
+                          const absoluteUrl = (a.url?.startsWith('http') ? a.url : (baseURL.replace(/\/$/, '') + a.url));
+                          const fileName = a.name || a.url?.split('/').pop() || 'image';
+                          
+                          return (
+                            <div key={idx} className={`${images.length === 3 && idx === 0 ? 'col-span-2' : ''}`}>
+                              <Image
+                                src={absoluteUrl}
+                                alt={fileName}
+                                className="rounded object-cover"
+                                style={{ 
+                                  width: '100%',
+                                  height: images.length === 1 ? 'auto' : '120px',
+                                  maxHeight: images.length === 1 ? '200px' : '120px'
+                                }}
+                                preview={{
+                                  src: absoluteUrl,
+                                  toolbarRender: () => (
+                                    <div className="flex gap-2">
+                                      <a 
+                                        href={absoluteUrl} 
+                                        target="_blank" 
+                                        rel="noreferrer" 
+                                        className="text-white bg-black/50 px-2 py-1 rounded text-sm hover:bg-black/70"
+                                      >
+                                        Open
+                                      </a>
+                                      <a 
+                                        href={`${baseURL.replace(/\/$/, '')}${API.download.file(encodeURIComponent(absoluteUrl.split('/').pop() || ''), fileName)}`}
+                                        className="text-white bg-black/50 px-2 py-1 rounded text-sm hover:bg-black/70"
+                                      >
+                                        Download
+                                      </a>
+                                    </div>
+                                  )
+                                }}
+                              />
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </Image.PreviewGroup>
                   )}
-                </div>
+
+                  {/* Videos */}
+                  {videos.length > 0 && (
+                    <div className="flex flex-col gap-1 mb-2">
+                      {videos.map((a, idx) => {
+                        const absoluteUrl = (a.url?.startsWith('http') ? a.url : (baseURL.replace(/\/$/, '') + a.url));
+                        return (
+                          <video 
+                            key={idx} 
+                            src={absoluteUrl} 
+                            controls 
+                            className="max-w-[280px] max-h-[200px] rounded" 
+                          />
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  {/* Audio */}
+                  {audios.length > 0 && (
+                    <div className="flex flex-col gap-1 mb-2">
+                      {audios.map((a, idx) => {
+                        const absoluteUrl = (a.url?.startsWith('http') ? a.url : (baseURL.replace(/\/$/, '') + a.url));
+                        return <AudioPlayer key={idx} src={absoluteUrl} />;
+                      })}
+                    </div>
+                  )}
+
+                  {/* Files */}
+                  {files.length > 0 && (
+                    <div className="flex flex-col gap-1">
+                      {files.map((a, idx) => {
+                        const absoluteUrl = (a.url?.startsWith('http') ? a.url : (baseURL.replace(/\/$/, '') + a.url));
+                        const fileName = a.name || a.url?.split('/').pop() || 'file';
+                        return (
+                          <a
+                            key={idx}
+                            href={`${baseURL.replace(/\/$/, '')}${API.download.file(encodeURIComponent(absoluteUrl.split('/').pop() || ''), fileName)}`}
+                            target="_blank" 
+                            rel="noreferrer" 
+                            className="text-xs underline break-all hover:text-blue-600 dark:hover:text-blue-400 p-1 border rounded bg-gray-50 dark:bg-gray-800"
+                          >
+                            📎 {fileName}
+                          </a>
+                        );
+                      })}
+                    </div>
+                  )}
+                </>
               );
-            })}
+            })()}
           </div>
         ) : null}
           </>
@@ -222,29 +301,7 @@ export default function MessageItem({ m, isOwn, convId, onSeen, selectionMode, s
           ) : null}
         </div>
 
-        {imageItems.length > 0 ? (
-          <Modal
-            open={previewOpen}
-            onCancel={() => setPreviewOpen(false)}
-            footer={
-              <div className="flex w-full items-center justify-between">
-                <Button disabled={previewIndex <= 0} onClick={() => setPreviewIndex(i => Math.max(0, i - 1))}>Prev</Button>
-                <div className="text-xs opacity-70">{previewIndex + 1} / {imageItems.length}</div>
-                <div className="flex items-center gap-2">
-                  <a href={imageItems[previewIndex]?.url} target="_blank" rel="noreferrer" className="text-xs underline">Open</a>
-                  <a href={`${baseURL.replace(/\/$/, '')}/download/${encodeURIComponent(imageItems[previewIndex]?.url.split('/').pop() || '')}?name=${encodeURIComponent(imageItems[previewIndex]?.name || 'image')}`} className="text-xs underline">Download</a>
-                  <Button disabled={previewIndex >= imageItems.length - 1} onClick={() => setPreviewIndex(i => Math.min(imageItems.length - 1, i + 1))}>Next</Button>
-                </div>
-              </div>
-            }
-            width={'80vw'}
-            centered
-          >
-            <div className="w-full h-[70vh] flex items-center justify-center bg-black/5">
-              <img src={imageItems[previewIndex]?.url} alt={imageItems[previewIndex]?.name} className="max-h-full max-w-full object-contain" />
-            </div>
-          </Modal>
-        ) : null}
+
       </div>
   );
 

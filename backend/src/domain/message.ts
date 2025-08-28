@@ -13,6 +13,8 @@ export type Message = {
   // If set for a side, that participant should see a tombstone instead of content
   deletedForFrom?: number;
   deletedForTo?: number;
+  // Who initiated the deletion last (user id)
+  deletedBy?: string;
   // Edit flag
   editedAt?: number;
 };

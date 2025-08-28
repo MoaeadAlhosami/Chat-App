@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Button } from 'antd';
+import { FiTrash, FiSend, FiPause, FiPlay } from 'react-icons/fi';
 
 type Props = {
   onCancel: () => void;
@@ -115,44 +116,82 @@ export default function VoiceNoteRecorder({ onCancel, onStop }: Props) {
   }
 
   return (
-    <div className="flex flex-col gap-2 p-2 rounded border border-muted/30 bg-black/10">
-      <div className="h-12 flex items-center justify-center px-2 gap-[2px]">
+    <div className="flex flex-col gap-4 p-4 rounded-lg bg-gradient-to-br from-purple-50 to-indigo-50 dark:from-purple-900/20 dark:to-indigo-900/20 border border-purple-200 dark:border-purple-700">
+      {/* Waveform Visualization */}
+      <div className="h-16 flex items-center justify-center px-4 bg-white/50 dark:bg-black/20 rounded-lg">
         {audioLevels.length > 0 ? (
-          audioLevels.map((level, i) => (
-            <div
-              key={i}
-              className="transition-all duration-75"
-              style={{
-                width: '3px',
-                height: `${Math.max(4, level * 40)}px`,
-                backgroundColor: level > 0.1 ? '#7c4dff' : '#a78bfa',
-                borderRadius: '1px'
-              }}
-            />
-          ))
+          <div className="flex items-center gap-[2px] h-full">
+            {audioLevels.slice(0, 48).map((level, i) => (
+              <div
+                key={i}
+                className="transition-all duration-75 bg-gradient-to-t from-purple-500 to-purple-300"
+                style={{
+                  width: '3px',
+                  height: `${Math.max(6, level * 50)}px`,
+                  borderRadius: '2px',
+                  opacity: level > 0.1 ? 1 : 0.4
+                }}
+              />
+            ))}
+          </div>
         ) : (
-          <div className="flex-1 border-t border-dotted border-primary"></div>
+          <div className="flex-1 h-px bg-gradient-to-r from-transparent via-purple-400 to-transparent opacity-50"></div>
         )}
       </div>
-      <div className="flex items-center gap-2 text-xs">
-        <span className="tabular-nums">{time}</span>
-        <span className="w-2 h-2 bg-red-500 rounded-full animate-pulse" />
-        <div className="flex-1" />
-        <Button onClick={() => {
-          const mr = mediaRecorderRef.current;
-          if (!mr) return;
-          if (isPaused) { 
-            try { mr.resume(); setIsPaused(false); } catch {} 
-          } else { 
-            try { mr.pause(); setIsPaused(true); } catch {} 
-          }
-        }}>
-          {isPaused ? 'Resume' : 'Pause'}
-        </Button>
-        <Button danger onClick={onCancel}>Cancel</Button>
-        <Button type="primary" disabled={!isRecording || sending} onClick={handleStopAndSend}>
-          Stop & Send
-        </Button>
+
+      {/* Controls */}
+      <div className="flex items-center justify-between">
+        {/* Time and Recording Indicator */}
+        <div className="flex items-center gap-3">
+          <div className="flex items-center gap-2">
+            <div className="w-3 h-3 bg-red-500 rounded-full animate-pulse shadow-lg"></div>
+            <span className="font-mono text-lg font-semibold text-gray-700 dark:text-gray-300">
+              {time}
+            </span>
+          </div>
+        </div>
+
+        {/* Action Buttons */}
+        <div className="flex items-center gap-2">
+          {/* Pause/Resume */}
+          <Button
+            shape="circle"
+            size="large"
+            className="w-12 h-12 flex items-center justify-center bg-gray-100 hover:bg-gray-200 dark:bg-gray-700 dark:hover:bg-gray-600 border-0"
+            onClick={() => {
+              const mr = mediaRecorderRef.current;
+              if (!mr) return;
+              if (isPaused) { 
+                try { mr.resume(); setIsPaused(false); } catch {} 
+              } else { 
+                try { mr.pause(); setIsPaused(true); } catch {} 
+              }
+            }}
+            icon={isPaused ? <FiPlay className="w-5 h-5" /> : <FiPause className="w-5 h-5" />}
+          />
+
+          {/* Cancel */}
+          <Button
+            shape="circle"
+            size="large"
+            danger
+            className="w-12 h-12 flex items-center justify-center"
+            onClick={onCancel}
+            icon={<FiTrash className="w-5 h-5" />}
+          />
+
+          {/* Send */}
+          <Button
+            type="primary"
+            shape="circle"
+            size="large"
+            loading={sending}
+            disabled={!isRecording}
+            className="w-12 h-12 flex items-center justify-center bg-gradient-to-r from-purple-500 to-indigo-500 hover:from-purple-600 hover:to-indigo-600 border-0"
+            onClick={handleStopAndSend}
+            icon={!sending && <FiSend className="w-5 h-5" />}
+          />
+        </div>
       </div>
     </div>
   );

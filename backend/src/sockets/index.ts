@@ -91,7 +91,7 @@ export function emitConversationDeleted(convId: string, userIds: string[]) {
   }
 }
 
-export function emitMessageDeleted(toUserIds: string[], payload: { messageId: string; convId: string; deletedForFrom?: number; deletedForTo?: number }) {
+export function emitMessageDeleted(toUserIds: string[], payload: { messageId: string; convId: string; deletedForFrom?: number; deletedForTo?: number; deletedBy?: string }) {
   const nsp = nspRef;
   if (!nsp) return;
   for (const [, socket] of nsp.sockets) {

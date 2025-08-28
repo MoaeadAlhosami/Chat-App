@@ -1,4 +1,4 @@
-import { Layout, Typography, Button, Space, Badge, Input, List } from 'antd';
+import { Layout, Typography, Button, Space, Badge, Input, List, Tooltip, message } from 'antd';
 import { useEffect, useRef, useState } from 'react';
 import { useMeQuery } from '../features/auth/api';
 import { clearTokens } from '../features/auth/tokenStorage';
@@ -18,6 +18,7 @@ import { http } from '../config/http';
 import { API } from '../config/endpoints';
 import VoiceNoteRecorder from '../features/chat/VoiceNoteRecorder';
 import { getSocket } from '../utils/socket';
+import { FiImage, FiPaperclip, FiMic, FiSend, FiX } from 'react-icons/fi';
 
 const { Header, Content } = Layout;
 
@@ -50,6 +51,11 @@ export default function AppShell() {
   const [searchCount, setSearchCount] = useState(0);
   const [searchResults, setSearchResults] = useState<string[]>([]);
   const [searchIndex, setSearchIndex] = useState(0);
+
+  // Attachment basket state
+  const [tempAttachments, setTempAttachments] = useState<File[]>([]);
+  const [attachmentType, setAttachmentType] = useState<'media' | 'files' | null>(null);
+  const [uploading, setUploading] = useState(false);
 
   // Get peer username for reply card
   const { data: peerUser } = useQuery({
@@ -177,6 +183,153 @@ export default function AppShell() {
     }
   }
 
+  // Handle file selection for media (images/videos)
+  const handleMediaSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(e.target.files || []);
+    if (files.length === 0) return;
+    
+    // Check if mixing types
+    if (attachmentType === 'files') {
+      message.warning('Cannot mix media and files. Clear current files first.');
+      return;
+    }
+    
+    // Check file sizes
+    const oversized = files.filter(f => f.size > 50 * 1024 * 1024);
+    if (oversized.length > 0) {
+      message.error(`Files too large (>50MB): ${oversized.map(f => f.name).join(', ')}`);
+      return;
+    }
+    
+    // Add to basket
+    setTempAttachments(prev => [...prev, ...files]);
+    setAttachmentType('media');
+    e.target.value = ''; // Reset input
+  };
+
+  // Handle file selection for documents
+  const handleFileSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(e.target.files || []);
+    if (files.length === 0) return;
+    
+    // Check if mixing types
+    if (attachmentType === 'media') {
+      message.warning('Cannot mix files and media. Clear current media first.');
+      return;
+    }
+    
+    // Check file sizes
+    const oversized = files.filter(f => f.size > 50 * 1024 * 1024);
+    if (oversized.length > 0) {
+      message.error(`Files too large (>50MB): ${oversized.map(f => f.name).join(', ')}`);
+      return;
+    }
+    
+    // Add to basket
+    setTempAttachments(prev => [...prev, ...files]);
+    setAttachmentType('files');
+    e.target.value = ''; // Reset input
+  };
+
+  // Remove file from basket
+  const removeAttachment = (index: number) => {
+    setTempAttachments(prev => {
+      const updated = prev.filter((_, i) => i !== index);
+      if (updated.length === 0) setAttachmentType(null);
+      return updated;
+    });
+  };
+
+  // Clear all attachments
+  const clearAttachments = () => {
+    setTempAttachments([]);
+    setAttachmentType(null);
+  };
+
+  // Handle sending message with attachments
+  const handleSendMessage = async () => {
+    if (!peerId) return;
+    
+    setUploading(true);
+    try {
+      const text = textValue.trim();
+      
+      if (tempAttachments.length === 0) {
+        // Text only message
+        if (!text) return;
+        if (editTarget) {
+          editMut.mutate({ convId: convId!, messageId: editTarget.id, text });
+          setEditTarget(null);
+          setTextValue('');
+          return;
+        }
+        const now = Date.now();
+        const clientId = (crypto as any).randomUUID ? (crypto as any).randomUUID() : `temp-${now}`;
+        send.mutate({ toUserId: peerId, text, clientId, createdAt: now, ...(replyTo ? { replyToId: replyTo.id } : {}) });
+        setTextValue('');
+        if (replyTo) setReplyTo(null);
+        return;
+      }
+
+      // Upload files first
+      const uploadPromises = tempAttachments.map(async (file) => {
+        try {
+          const form = new FormData();
+          form.append('file', file);
+          const { data } = await http.post(API.upload.file, form, { headers: { 'Content-Type': 'multipart/form-data' } });
+          return { url: data.url, mime: data.mime, name: data.name, size: data.size };
+        } catch (error: any) {
+          console.error(`Failed to upload ${file.name}:`, error);
+          const errorMsg = error.response?.data?.message || `Failed to upload ${file.name}`;
+          message.error(errorMsg);
+          throw error;
+        }
+      });
+
+      const attachments = await Promise.all(uploadPromises);
+
+      if (attachmentType === 'media') {
+        // Send all media in one message with optional text
+        const now = Date.now();
+        const clientId = (crypto as any).randomUUID ? (crypto as any).randomUUID() : `temp-${now}`;
+        send.mutate({ 
+          toUserId: peerId, 
+          text: text || undefined, 
+          attachments, 
+          clientId, 
+          createdAt: now,
+          ...(replyTo ? { replyToId: replyTo.id } : {})
+        });
+      } else {
+        // Send files as separate messages, text with first file
+        for (let i = 0; i < attachments.length; i++) {
+          const now = Date.now() + i; // Slight offset for ordering
+          const clientId = (crypto as any).randomUUID ? (crypto as any).randomUUID() : `temp-${now}`;
+          send.mutate({ 
+            toUserId: peerId, 
+            text: i === 0 ? (text || undefined) : undefined, // Text only with first file
+            attachments: [attachments[i]], 
+            clientId, 
+            createdAt: now,
+            ...(replyTo && i === 0 ? { replyToId: replyTo.id } : {})
+          });
+        }
+      }
+
+      // Clear everything
+      setTextValue('');
+      clearAttachments();
+      if (replyTo) setReplyTo(null);
+      if (editTarget) setEditTarget(null);
+
+    } catch (err) {
+      console.error('Failed to send message:', err);
+      message.error('Failed to send message. Please try again.');
+    } finally {
+      setUploading(false);
+    }
+  };
+
   return (
     <Layout style={{ minHeight: '100%' }}>
       <Header style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
@@ -263,6 +416,8 @@ export default function AppShell() {
                         m={m}
                         isOwn={m.from === user?.id}
                         currentUserId={user!.id}
+                        currentUsername={user?.username}
+                        peerUsername={peerUser?.username}
                         convId={convId!}
                         onSeen={receipts.seen}
                         selectionMode={selectMode}
@@ -311,11 +466,70 @@ export default function AppShell() {
                       </div>
                     </div>
                   ) : null}
+                  {/* Attachment Basket */}
+                  {tempAttachments.length > 0 && (
+                    <div className="mb-2 p-2 border rounded bg-gray-50 dark:bg-gray-800">
+                      <div className="flex items-center justify-between mb-2">
+                        <span className="text-sm font-medium">
+                          {attachmentType === 'media' ? 'Selected Media' : 'Selected Files'} ({tempAttachments.length})
+                        </span>
+                        <Button size="small" type="text" onClick={clearAttachments} icon={<FiX />} />
+                      </div>
+                      <div className="flex gap-2 overflow-x-auto max-w-full">
+                        {tempAttachments.map((file, index) => (
+                          <div key={index} className="relative flex-shrink-0">
+                            {attachmentType === 'media' && file.type.startsWith('image/') ? (
+                              <div className="relative">
+                                <img
+                                  src={URL.createObjectURL(file)}
+                                  alt={file.name}
+                                  className="w-16 h-16 object-cover rounded border cursor-pointer"
+                                  onClick={() => {
+                                    // Preview will be added later
+                                  }}
+                                />
+                                <Button
+                                  size="small"
+                                  type="text"
+                                  className="absolute -top-1 -right-1 w-5 h-5 rounded-full bg-red-500 text-white hover:bg-red-600"
+                                  onClick={() => removeAttachment(index)}
+                                  icon={<FiX className="w-3 h-3" />}
+                                />
+                              </div>
+                            ) : (
+                              <div className="w-16 h-16 border rounded bg-white dark:bg-gray-700 flex flex-col items-center justify-center relative text-xs p-1">
+                                <FiPaperclip className="w-4 h-4 mb-1" />
+                                <span className="text-center break-all text-[10px] leading-tight">
+                                  {file.name.length > 12 ? file.name.substring(0, 12) + '...' : file.name}
+                                </span>
+                                <Button
+                                  size="small"
+                                  type="text"
+                                  className="absolute -top-1 -right-1 w-5 h-5 rounded-full bg-red-500 text-white hover:bg-red-600"
+                                  onClick={() => removeAttachment(index)}
+                                  icon={<FiX className="w-3 h-3" />}
+                                />
+                              </div>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
                   <div className="flex gap-2 items-center">
                   <Input.TextArea
                     placeholder="Type a message (Shift+Enter for new line)"
                     autoSize={{ minRows: 1, maxRows: 4 }}
                     value={textValue}
+                    className="resize-none scrollbar-hide"
+                    style={{ 
+                      borderRadius: '12px',
+                      padding: '8px 12px',
+                      fontSize: '14px',
+                      scrollbarWidth: 'none',
+                      msOverflowStyle: 'none'
+                    }}
                     onChange={async (e) => {
                       const v = e.target.value;
                       setTextValue(v);
@@ -359,51 +573,55 @@ export default function AppShell() {
                       if (replyTo) setReplyTo(null);
                     }}
                   />
-                  <Button type="primary" onClick={() => {
-                    const t = textValue.trim();
-                    if (!t) return;
-                    if (editTarget) {
-                      editMut.mutate({ convId: convId!, messageId: editTarget.id, text: t });
-                      setEditTarget(null);
-                      setTextValue('');
-                      return;
-                    }
-                    const now = Date.now();
-                    const clientId = (crypto as any).randomUUID ? (crypto as any).randomUUID() : `temp-${now}`;
-                    send.mutate({ toUserId: peerId, text: t, clientId, createdAt: now, ...(replyTo ? { replyToId: replyTo.id } : {}) });
-                    setTextValue('');
-                    if (replyTo) setReplyTo(null);
-                  }}>{editTarget ? 'Save' : 'Send'}</Button>
-                  <label className="inline-flex items-center justify-center px-3 py-1.5 border rounded cursor-pointer">
-                    <input type="file" accept="image/*,application/pdf,audio/*" hidden onChange={async (e) => {
-                      const file = e.target.files?.[0];
-                      if (!file) return;
-                      const form = new FormData();
-                      form.append('file', file);
-                      try {
-                        const { data } = await http.post(API.upload.file, form, { headers: { 'Content-Type': 'multipart/form-data' } });
-                        const now2 = Date.now();
-                        const clientId2 = (crypto as any).randomUUID ? (crypto as any).randomUUID() : `temp-${now2}`;
-                        send.mutate({ toUserId: peerId, attachments: [{ url: data.url, mime: data.mime, name: data.name, size: data.size }], clientId: clientId2, createdAt: now2 });
-                      } catch (err) { console.error(err); }
-                    }} />
-                    Attach
-                  </label>
-                  <Button type="default" shape="circle" onClick={() => setShowRecorder(v => !v)} title="Record voice">
-                    🎤
-                  </Button>
-                  <Button danger onClick={async () => {
-                    if (!peerId) return;
-                    // تأكيد قبل الحذف
-                    if (!confirm('Are you sure you want to delete this conversation for both sides?')) return;
-                    await http.delete(API.conversations.delete(peerId));
-                    const conv = buildConversationId(user!.id, peerId);
-                    // مسح outbox للمحادثة
-                    try { (await import('../features/chat/outbox')).outboxClearConversation(conv); } catch {}
-                    // تفريغ الرسائل في الكاش محلياً (سيأتي أيضاً حدث من السوكيت)
-                    (await import('@tanstack/react-query')).QueryClient; // noop for types
-                    // كاختصار، أعتمد على حدث conversation:deleted لتفريغ الكاش
-                  }}>Delete</Button>
+                  {/* Media Attachment Button */}
+                  <Tooltip title="Images & Videos">
+                    <label className="inline-flex items-center justify-center w-9 h-9 border rounded-full cursor-pointer hover:bg-gray-100 dark:hover:bg-gray-700 transition-colors">
+                      <input 
+                        type="file" 
+                        accept="image/*,video/*" 
+                        multiple 
+                        hidden 
+                        onChange={handleMediaSelect}
+                      />
+                      <FiImage className="w-4 h-4" />
+                    </label>
+                  </Tooltip>
+
+                  {/* File Attachment Button */}
+                  <Tooltip title="Documents & Files">
+                    <label className="inline-flex items-center justify-center w-9 h-9 border rounded-full cursor-pointer hover:bg-gray-100 dark:hover:bg-gray-700 transition-colors">
+                      <input 
+                        type="file" 
+                        accept="application/*" 
+                        multiple 
+                        hidden 
+                        onChange={handleFileSelect}
+                      />
+                      <FiPaperclip className="w-4 h-4" />
+                    </label>
+                  </Tooltip>
+
+                  {/* Unified Mic/Send Button */}
+                  <Tooltip title={textValue.trim() || tempAttachments.length > 0 ? "Send" : "Record Voice"}>
+                    <Button 
+                      type="primary" 
+                      shape="circle" 
+                      size="large"
+                      loading={uploading}
+                      className="w-10 h-10 flex items-center justify-center"
+                      onClick={async () => {
+                        if (textValue.trim() || tempAttachments.length > 0) {
+                          // Send message with text and/or attachments
+                          await handleSendMessage();
+                        } else {
+                          setShowRecorder(v => !v);
+                        }
+                      }}
+                    >
+                      {textValue.trim() || tempAttachments.length > 0 ? <FiSend className="w-4 h-4" /> : <FiMic className="w-4 h-4" />}
+                    </Button>
+                  </Tooltip>
+
                   </div>
                 </div>
                 {showScrollToLatest ? (

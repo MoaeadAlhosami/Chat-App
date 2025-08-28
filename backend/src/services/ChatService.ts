@@ -64,16 +64,17 @@ export class ChatService {
       const msg = await getMessageById(id);
       if (!msg) continue;
       const who: 'from' | 'to' = (currentUserId === msg.from) ? 'from' : (currentUserId === msg.to ? 'to' : 'from');
-      await softDeleteMessage(id, who, ts);
+      await softDeleteMessage(id, who, ts, currentUserId);
       if (scope === 'both') {
-        await softDeleteMessage(id, who === 'from' ? 'to' : 'from', ts);
+        await softDeleteMessage(id, who === 'from' ? 'to' : 'from', ts, currentUserId);
       }
       // notify both participants
       emitMessageDeleted([msg.from, msg.to], {
         messageId: id,
         convId: msg.convId,
         deletedForFrom: who === 'from' ? ts : (scope === 'both' ? ts : undefined),
-        deletedForTo: who === 'to' ? ts : (scope === 'both' ? ts : undefined)
+        deletedForTo: who === 'to' ? ts : (scope === 'both' ? ts : undefined),
+        deletedBy: currentUserId
       });
     }
     return { ok: true, at: ts };

@@ -18,6 +18,7 @@ export type ChatMessage = {
   seenAt?: number;
   deletedForFrom?: number;
   deletedForTo?: number;
+  deletedBy?: string;
   editedAt?: number;
   pending?: boolean;
 };
@@ -226,6 +227,7 @@ export function useSubscribeNewMessages(conversationId: string | null) {
             if (meId === m.from && p.deletedForFrom) m.deletedForFrom = p.deletedForFrom;
             if (meId === m.to && p.deletedForTo) m.deletedForTo = p.deletedForTo;
           }
+          if ((p as any).deletedBy) m.deletedBy = (p as any).deletedBy;
           arr[idx] = m;
         }
         return arr;
