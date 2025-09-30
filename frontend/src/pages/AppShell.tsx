@@ -17,6 +17,7 @@ import MessageItem from '../features/chat/MessageItem';
 import { http } from '../config/http';
 import { API } from '../config/endpoints';
 import VoiceNoteRecorder from '../features/chat/VoiceNoteRecorder';
+import { fixCorruptedFilename } from '../utils/encoding';
 import { getSocket } from '../utils/socket';
 import { FiImage, FiPaperclip, FiMic, FiSend, FiX } from 'react-icons/fi';
 
@@ -277,7 +278,11 @@ export default function AppShell() {
           const form = new FormData();
           form.append('file', file);
           const { data } = await http.post(API.upload.file, form, { headers: { 'Content-Type': 'multipart/form-data' } });
-          return { url: data.url, mime: data.mime, name: data.name, size: data.size };
+          
+          // Fix encoding on frontend side too
+          const finalName = fixCorruptedFilename(data.name);
+          
+          return { url: data.url, mime: data.mime, name: finalName, size: data.size };
         } catch (error: any) {
           console.error(`Failed to upload ${file.name}:`, error);
           const errorMsg = error.response?.data?.message || `Failed to upload ${file.name}`;
