@@ -13,6 +13,8 @@ export const refreshSchema = z.object({
   refreshToken: z.string().min(10)
 });
 
+// OTP schemas removed
+
 export const sendMessageSchema = z.object({
   toUserId: z.string().uuid(),
   text: z.string().min(1).optional(),

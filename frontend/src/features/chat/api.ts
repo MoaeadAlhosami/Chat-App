@@ -11,7 +11,8 @@ export type ChatMessage = {
   from: string;
   to: string;
   text?: string;
-  attachments?: Array<{ url: string; mime: string; name?: string; size?: number }>;
+  enc?: { v: number; alg: 'AES-GCM'; iv: string; ct: string; aad?: string };
+  attachments?: Array<{ url: string; mime: string; name?: string; size?: number } | { encUrl: string; mime: string; name?: string; size?: number; iv: string; keyWrap: string }>;
   replyToId?: string;
   createdAt: number;
   deliveredAt?: number;
@@ -56,8 +57,9 @@ export function useSendMessage() {
         convId,
         from: meId,
         to: payload.toUserId,
-        text: payload.text,
-        attachments: payload.attachments,
+        text: (payload as any).text,
+        enc: (payload as any).enc,
+        attachments: (payload as any).attachments as any,
         createdAt: now,
         replyToId: payload.replyToId,
         pending: true
@@ -66,7 +68,7 @@ export function useSendMessage() {
       const previous = qc.getQueryData<ChatMessage[]>(['messages', convId]);
       qc.setQueryData<ChatMessage[]>(['messages', convId], (old) => ([...(old || []), optimistic]));
       // سجل في outbox لإعادة الإرسال لاحقاً عند عودة الشبكة
-      outboxAdd({ tempId, convId, toUserId: payload.toUserId, text: payload.text || '', attachments: payload.attachments, createdAt: now });
+      outboxAdd({ tempId, convId, toUserId: payload.toUserId, text: (payload as any).text || '', attachments: (payload as any).attachments as any, createdAt: now });
       return { convId, tempId, previous } as const;
     },
     onError: (_err, _payload, ctx) => {
@@ -186,15 +188,25 @@ export function useSubscribeNewMessages(conversationId: string | null) {
         if (idx >= 0) {
           const c = { ...list[idx] };
           c.last = p.message;
+          // Only increment unread if message is for me AND I'm not in this conversation
           if (p.message.to === meId && p.message.convId !== conversationId) {
             c.unread = (c.unread || 0) + 1;
           }
+          // If I'm currently in this conversation, reset unread count
+          if (p.message.convId === conversationId) {
+            c.unread = 0;
+          }
           list[idx] = c;
         } else {
-          list.push({ convId: p.message.convId, last: p.message, unread: p.message.to === meId ? 1 : 0 });
+          // New conversation
+          const unreadCount = (p.message.to === meId && p.message.convId !== conversationId) ? 1 : 0;
+          list.push({ convId: p.message.convId, last: p.message, unread: unreadCount });
         }
-        return list;
+        return list.sort((a, b) => (b.last?.createdAt || 0) - (a.last?.createdAt || 0));
       });
+      
+      // Force refresh conversations list to ensure consistency
+      qc.invalidateQueries({ queryKey: ['conversations'] });
     };
     const typing = (p: { convId: string; userId: string }) => {
       const meId = localStorage.getItem('me_id') || '';
@@ -202,7 +214,18 @@ export function useSubscribeNewMessages(conversationId: string | null) {
         const bar = document.getElementById('typing-indicator');
         if (bar) {
           bar.textContent = 'Typing...';
-          window.setTimeout(() => { if (bar.textContent === 'Typing...') bar.textContent = ''; }, 1500);
+          bar.style.opacity = '1';
+          // Clear any existing timeout
+          if ((window as any).__typingTimeout) {
+            clearTimeout((window as any).__typingTimeout);
+          }
+          // Set new timeout
+          (window as any).__typingTimeout = setTimeout(() => {
+            if (bar.textContent === 'Typing...') {
+              bar.textContent = '';
+              bar.style.opacity = '0.7';
+            }
+          }, 2000);
         }
       }
     };

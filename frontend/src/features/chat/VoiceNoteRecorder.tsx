@@ -1,5 +1,4 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Button } from 'antd';
 import { FiTrash, FiSend, FiPause, FiPlay } from 'react-icons/fi';
 
 type Props = {
@@ -18,6 +17,8 @@ export default function VoiceNoteRecorder({ onCancel, onStop }: Props) {
   const [audioLevels, setAudioLevels] = useState<number[]>([]);
   const analyserRef = useRef<AnalyserNode | null>(null);
   const animationRef = useRef<number | null>(null);
+  const streamRef = useRef<MediaStream | null>(null);
+  const audioCtxRef = useRef<AudioContext | null>(null);
 
   useEffect(() => {
     let stream: MediaStream;
@@ -34,6 +35,8 @@ export default function VoiceNoteRecorder({ onCancel, onStop }: Props) {
         analyser.fftSize = 256;
         source.connect(analyser);
         analyserRef.current = analyser;
+        streamRef.current = stream;
+        audioCtxRef.current = audioContext;
         
         // Start MediaRecorder
         const mime = MediaRecorder.isTypeSupported('audio/webm;codecs=opus') ? 'audio/webm;codecs=opus' : 'audio/webm';
@@ -42,16 +45,17 @@ export default function VoiceNoteRecorder({ onCancel, onStop }: Props) {
         chunksRef.current = [];
         setElapsedMs(0);
         setIsRecording(true);
-        timerRef.current = window.setInterval(() => setElapsedMs(v => v + 100), 100);
-
+        
         mr.ondataavailable = (e) => { if (e.data && e.data.size > 0) chunksRef.current.push(e.data); };
+        // Do not override onstop later; we'll always stop tracks explicitly
         mr.onstop = () => {
-          stream.getTracks().forEach(t => t.stop());
-          audioContext?.close();
+          try { stream.getTracks().forEach(t => t.stop()); } catch {}
+          try { audioContext?.close(); } catch {}
         };
         mr.start();
         
-        // Start visualization animation
+        // Start timer and visualization
+        startTimer();
         startVisualization();
       } catch (err) {
         console.error('Failed to start recording:', err);
@@ -62,17 +66,41 @@ export default function VoiceNoteRecorder({ onCancel, onStop }: Props) {
     start();
     
     return () => {
-      if (timerRef.current) window.clearInterval(timerRef.current);
-      if (animationRef.current) cancelAnimationFrame(animationRef.current);
+      stopTimer();
+      stopVisualization();
       try { mediaRecorderRef.current?.stop(); } catch {}
+      try { streamRef.current?.getTracks().forEach(t => t.stop()); } catch {}
+      try { audioCtxRef.current?.close(); } catch {}
       mediaRecorderRef.current = null;
+      streamRef.current = null;
+      audioCtxRef.current = null;
       setIsRecording(false);
     };
   }, [onCancel]);
 
+  // Timer control functions
+  const startTimer = () => {
+    if (timerRef.current) return; // Already running
+    timerRef.current = window.setInterval(() => {
+      setElapsedMs(prev => prev + 100);
+    }, 100);
+  };
+
+  const stopTimer = () => {
+    if (timerRef.current) {
+      window.clearInterval(timerRef.current);
+      timerRef.current = null;
+    }
+  };
+
+  // Visualization control functions
   const startVisualization = () => {
+    if (animationRef.current) return; // Already running
     const animate = () => {
-      if (!analyserRef.current) return;
+      if (!analyserRef.current) {
+        animationRef.current = null;
+        return;
+      }
       
       const dataArray = new Uint8Array(analyserRef.current.frequencyBinCount);
       analyserRef.current.getByteFrequencyData(dataArray);
@@ -89,6 +117,33 @@ export default function VoiceNoteRecorder({ onCancel, onStop }: Props) {
     animate();
   };
 
+  const stopVisualization = () => {
+    if (animationRef.current) {
+      cancelAnimationFrame(animationRef.current);
+      animationRef.current = null;
+    }
+    // Set static levels when paused
+    setAudioLevels(new Array(64).fill(0.1));
+  };
+
+  const resumeVisualization = () => {
+    // Force restart visualization after pause
+    if (animationRef.current) {
+      cancelAnimationFrame(animationRef.current);
+      animationRef.current = null;
+    }
+    
+    // Ensure AudioContext is running
+    if (audioCtxRef.current && audioCtxRef.current.state === 'suspended') {
+      audioCtxRef.current.resume().catch(console.error);
+    }
+    
+    // Small delay to ensure MediaRecorder has resumed
+    setTimeout(() => {
+      startVisualization();
+    }, 50);
+  };
+
   const time = useMemo(() => formatTime(Math.floor(elapsedMs / 1000)), [elapsedMs]);
 
   async function handleStopAndSend() {
@@ -97,15 +152,22 @@ export default function VoiceNoteRecorder({ onCancel, onStop }: Props) {
     const mr = mediaRecorderRef.current;
     if (!mr) { setSending(false); return; }
     
+    // Stop timer and visualization first
+    stopTimer();
+    stopVisualization();
+    
+    // Wait until recorder fully stops without overwriting previous onstop
     await new Promise<void>((resolve) => {
-      mr.onstop = () => resolve();
+      const onStopped = () => { mr.removeEventListener('stop', onStopped as any); resolve(); };
+      mr.addEventListener('stop', onStopped as any);
       try { mr.stop(); } catch { resolve(); }
     });
-    
-    if (timerRef.current) window.clearInterval(timerRef.current);
-    if (animationRef.current) cancelAnimationFrame(animationRef.current);
+
+    try { streamRef.current?.getTracks().forEach(t => t.stop()); } catch {}
+    try { audioCtxRef.current?.close(); } catch {}
     setIsRecording(false);
-    
+    setIsPaused(false);
+
     const blob = new Blob(chunksRef.current, { type: 'audio/webm' });
     chunksRef.current = [];
     setSending(false);
@@ -116,7 +178,7 @@ export default function VoiceNoteRecorder({ onCancel, onStop }: Props) {
   }
 
   return (
-    <div className="flex flex-col gap-4 p-4 rounded-lg bg-gradient-to-br from-purple-50 to-indigo-50 dark:from-purple-900/20 dark:to-indigo-900/20 border border-purple-200 dark:border-purple-700">
+    <div className="flex flex-col gap-3 p-3 rounded-xl bg-gradient-to-br from-purple-50 to-indigo-50 dark:from-purple-900/20 dark:to-indigo-900/20 border border-purple-200 dark:border-purple-700 shadow-sm">
       {/* Waveform Visualization */}
       <div className="h-16 flex items-center justify-center px-4 bg-white/50 dark:bg-black/20 rounded-lg">
         {audioLevels.length > 0 ? (
@@ -144,8 +206,8 @@ export default function VoiceNoteRecorder({ onCancel, onStop }: Props) {
         {/* Time and Recording Indicator */}
         <div className="flex items-center gap-3">
           <div className="flex items-center gap-2">
-            <div className="w-3 h-3 bg-red-500 rounded-full animate-pulse shadow-lg"></div>
-            <span className="font-mono text-lg font-semibold text-gray-700 dark:text-gray-300">
+            <div className="w-3 h-3 bg-purple-500 rounded-full animate-pulse shadow-lg"></div>
+            <span className="font-mono text-sm font-semibold text-purple-700 dark:text-purple-300">
               {time}
             </span>
           </div>
@@ -154,43 +216,54 @@ export default function VoiceNoteRecorder({ onCancel, onStop }: Props) {
         {/* Action Buttons */}
         <div className="flex items-center gap-2">
           {/* Pause/Resume */}
-          <Button
-            shape="circle"
-            size="large"
-            className="w-12 h-12 flex items-center justify-center bg-gray-100 hover:bg-gray-200 dark:bg-gray-700 dark:hover:bg-gray-600 border-0"
+          <button
+            className="w-10 h-10 rounded-full bg-purple-100 hover:bg-purple-200 dark:bg-purple-800 dark:hover:bg-purple-700 flex items-center justify-center transition-colors"
             onClick={() => {
               const mr = mediaRecorderRef.current;
               if (!mr) return;
-              if (isPaused) { 
-                try { mr.resume(); setIsPaused(false); } catch {} 
-              } else { 
-                try { mr.pause(); setIsPaused(true); } catch {} 
+              
+              if (isPaused) {
+                // Resume recording
+                setIsPaused(false);
+                try { mr.resume(); } catch {}
+                startTimer();
+                resumeVisualization();
+              } else {
+                // Pause recording
+                setIsPaused(true);
+                try { mr.pause(); } catch {}
+                stopTimer();
+                stopVisualization();
               }
             }}
-            icon={isPaused ? <FiPlay className="w-5 h-5" /> : <FiPause className="w-5 h-5" />}
-          />
+          >
+            {isPaused ? <FiPlay className="w-4 h-4 text-purple-600 dark:text-purple-300" /> : <FiPause className="w-4 h-4 text-purple-600 dark:text-purple-300" />}
+          </button>
 
           {/* Cancel */}
-          <Button
-            shape="circle"
-            size="large"
-            danger
-            className="w-12 h-12 flex items-center justify-center"
+          <button
+            className="w-10 h-10 rounded-full bg-gray-100 hover:bg-gray-200 dark:bg-gray-700 dark:hover:bg-gray-600 flex items-center justify-center transition-colors"
             onClick={onCancel}
-            icon={<FiTrash className="w-5 h-5" />}
-          />
+          >
+            <FiTrash className="w-4 h-4 text-gray-600 dark:text-gray-300" />
+          </button>
 
           {/* Send */}
-          <Button
-            type="primary"
-            shape="circle"
-            size="large"
-            loading={sending}
-            disabled={!isRecording}
-            className="w-12 h-12 flex items-center justify-center bg-gradient-to-r from-purple-500 to-indigo-500 hover:from-purple-600 hover:to-indigo-600 border-0"
+          <button
+            disabled={!isRecording || sending}
+            className={`w-10 h-10 rounded-full flex items-center justify-center transition-colors ${
+              !isRecording || sending
+                ? 'bg-gray-200 text-gray-400 cursor-not-allowed'
+                : 'bg-gradient-to-r from-purple-500 to-purple-600 hover:from-purple-600 hover:to-purple-700 text-white'
+            }`}
             onClick={handleStopAndSend}
-            icon={!sending && <FiSend className="w-5 h-5" />}
-          />
+          >
+            {sending ? (
+              <div className="w-4 h-4 border-2 border-current border-t-transparent rounded-full animate-spin" />
+            ) : (
+              <FiSend className="w-4 h-4" />
+            )}
+          </button>
         </div>
       </div>
     </div>

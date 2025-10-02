@@ -7,7 +7,7 @@ import type { Tokens } from '../domain/auth';
 import { addRefreshToken, hasRefreshToken, removeRefreshToken, clearAllRefreshTokens } from '../repositories/refreshRepo';
 
 export class AuthService {
-  static async register(username: string, password: string): Promise<{ user: User; tokens: Tokens }> {
+  static async register(username: string, password: string, email?: string): Promise<{ user: User; tokens: Tokens }> {
     const existing = await getUserByUsername(username);
     if (existing) {
       throw Object.assign(new Error('username_taken'), { status: 409 });
@@ -15,7 +15,7 @@ export class AuthService {
     const id = randomUUID();
     const passwordHash = await hashPassword(password);
     const now = Date.now();
-    const user: User = { id, username, passwordHash, createdAt: now, lastSeen: now };
+    const user: User = { id, username, passwordHash, createdAt: now, lastSeen: now, email, emailVerified: false };
     await createUser(user);
 
     const accessToken = signAccess(user.id, user.username);
@@ -30,6 +30,7 @@ export class AuthService {
     if (!user) throw Object.assign(new Error('invalid_credentials'), { status: 401 });
     const ok = await verifyPassword(password, user.passwordHash);
     if (!ok) throw Object.assign(new Error('invalid_credentials'), { status: 401 });
+    // Policy: allow login but report emailVerified flag; frontend may block flows if false
 
     const accessToken = signAccess(user.id, user.username);
     const jti = randomUUID();

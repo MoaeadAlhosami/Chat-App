@@ -7,7 +7,7 @@ import { deleteMessagesSchema, editMessageSchema } from '../controllers/schemas'
 const router = Router();
 
 router.get('/:id', requireAuth, (req, res, next) => {
-  ctrl.listMessages(req, res).catch(next);
+  ctrl.listMessages(req as any, res).catch(next);
 });
 
 router.post('/', requireAuth, (req, res, next) => {

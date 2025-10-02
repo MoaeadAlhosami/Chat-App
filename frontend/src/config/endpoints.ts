@@ -9,7 +9,12 @@ export const API = {
   users: {
     online: '/users/online',
     get: (id: string) => `/users/${id}`,
-    list: '/users'
+    list: '/users',
+    me: '/users/me',
+    updateMe: '/users/me',
+    changePassword: '/users/me/change-password',
+    setPublicKey: '/users/me/public-key',
+    getPublicKey: (id: string) => `/users/${id}/public-key`
   },
   messages: {
     list: (conversationId: string) => `/messages/${encodeURIComponent(conversationId)}`,
@@ -24,6 +29,8 @@ export const API = {
     create: '/conversations',
     list: '/conversations',
     delete: (otherUserId: string) => `/conversations/${otherUserId}`,
+    hide: (otherUserId: string) => `/conversations/${otherUserId}/hide`,
+    unhide: (otherUserId: string) => `/conversations/${otherUserId}/unhide`,
     lastRead: '/conversations/last-read'
   },
   presence: {

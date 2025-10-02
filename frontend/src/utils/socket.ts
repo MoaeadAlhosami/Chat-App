@@ -19,7 +19,15 @@ export function getSocket(): Socket {
 
 export function connectSocket() {
   const s = getSocket();
-  if (!s.connected) s.connect();
+  if (!s.connected) {
+    // Update auth token before connecting
+    const token = getAccessToken();
+    if (token) {
+      // @ts-ignore
+      s.io.opts.auth = { token };
+    }
+    s.connect();
+  }
 }
 
 export function disconnectSocket() {

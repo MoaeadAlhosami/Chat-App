@@ -8,15 +8,16 @@ export async function startConversation(req: AuthRequest, res: Response) {
   res.status(201).json({ convId });
 }
 
-export async function listMessages(req: Request, res: Response) {
+export async function listMessages(req: AuthRequest, res: Response) {
   const convId = req.params.id;
-  const messages = await ChatService.list(convId);
+  const userId = req.user!.id;
+  const messages = await ChatService.list(convId, userId);
   res.json({ messages });
 }
 
 export async function sendText(req: AuthRequest, res: Response) {
-  const { toUserId, text, attachments, clientId, createdAt, replyToId } = req.body as { toUserId: string; text?: string; attachments?: any[]; clientId?: string; createdAt?: number; replyToId?: string };
-  const msg = await ChatService.sendMessage({ from: req.user!.id, to: toUserId, text, attachments, clientId, createdAt, replyToId });
+  const { toUserId, text, enc, attachments, clientId, createdAt, replyToId } = req.body as { toUserId: string; text?: string; enc?: any; attachments?: any[]; clientId?: string; createdAt?: number; replyToId?: string };
+  const msg = await ChatService.sendMessage({ from: req.user!.id, to: toUserId, text, enc, attachments, clientId, createdAt, replyToId });
   res.status(201).json({ message: msg });
 }
 

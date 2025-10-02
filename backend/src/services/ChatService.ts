@@ -1,5 +1,5 @@
 import { randomUUID } from 'crypto';
-import { getOrCreateConversationId, listMessages, saveMessage, markDelivered, markSeen, getMessageById, deleteConversation, softDeleteMessage, editMessageText } from '../repositories/chatRepo';
+import { getOrCreateConversationId, listMessages, saveMessage, markDelivered, markSeen, getMessageById, deleteConversation, softDeleteMessage, editMessageText, hideConversationForUser, hideAllMessagesForUser } from '../repositories/chatRepo';
 import { emitConversationDeleted, emitMessageDeleted, emitMessageEdited } from '../sockets';
 import { emitMessageSeen } from '../sockets';
 import { emitMessageNew } from '../sockets';
@@ -11,11 +11,11 @@ export class ChatService {
     return { convId };
   }
 
-  static async list(convId: string): Promise<Message[]> {
-    return listMessages(convId);
+  static async list(convId: string, userId?: string): Promise<Message[]> {
+    return listMessages(convId, 50, userId);
   }
 
-  static async sendMessage({ from, to, text, attachments, clientId, createdAt, replyToId }: { from: string; to: string; text?: string; attachments?: any[]; clientId?: string; createdAt?: number; replyToId?: string }): Promise<Message> {
+  static async sendMessage({ from, to, text, enc, attachments, clientId, createdAt, replyToId }: { from: string; to: string; text?: string; enc?: Message['enc']; attachments?: any[]; clientId?: string; createdAt?: number; replyToId?: string }): Promise<Message> {
     const convId = await getOrCreateConversationId(from, to);
     const msg: Message = {
       id: clientId || randomUUID(),
@@ -23,6 +23,7 @@ export class ChatService {
       from,
       to,
       text,
+      enc,
       attachments,
       replyToId,
       createdAt: createdAt || Date.now(),
@@ -58,6 +59,12 @@ export class ChatService {
     return res;
   }
 
+  static async hideConversation(currentUserId: string, otherUserId: string) {
+    const convId = await getOrCreateConversationId(currentUserId, otherUserId);
+    await hideConversationForUser(convId, currentUserId);
+    return { ok: true };
+  }
+
   static async deleteMessages(currentUserId: string, messageIds: string[], scope: 'me' | 'both') {
     const ts = Date.now();
     for (const id of messageIds) {
@@ -88,6 +95,22 @@ export class ChatService {
     await editMessageText(messageId, text, ts);
     emitMessageEdited([msg.from, msg.to], { messageId, convId: msg.convId, text, editedAt: ts });
     return { messageId, editedAt: ts, text };
+  }
+
+  static async hideConversation(a: string, b: string): Promise<{ ok: true }> {
+    const convId = await getOrCreateConversationId(a, b);
+    return hideConversationForUser(convId, a);
+  }
+
+  static async hideConversationMessages(a: string, b: string): Promise<{ ok: true }> {
+    const convId = await getOrCreateConversationId(a, b);
+    return hideAllMessagesForUser(convId, a);
+  }
+
+  static async unhideConversationMessages(a: string, b: string): Promise<{ ok: true }> {
+    const convId = await getOrCreateConversationId(a, b);
+    await unhideAllMessagesForUser(convId, a);
+    return { ok: true };
   }
 }
 

@@ -19,6 +19,29 @@ router.delete('/:otherUserId', requireAuth, async (req, res, next) => {
   } catch (e) { next(e); }
 });
 
+// Hide conversation for current user only (soft delete from sidebar)
+router.post('/:otherUserId/hide', requireAuth, async (req, res, next) => {
+  try {
+    const a = (req as any).user.id as string;
+    const b = req.params.otherUserId;
+    // Hide conversation from sidebar
+    await ChatService.hideConversation(a, b);
+    // Hide all messages in conversation for this user
+    const result = await ChatService.hideConversationMessages(a, b);
+    res.json(result);
+  } catch (e) { next(e); }
+});
+
+// Unhide messages for current user (restore all messages)
+router.post('/:otherUserId/unhide', requireAuth, async (req, res, next) => {
+  try {
+    const a = (req as any).user.id as string;
+    const b = req.params.otherUserId;
+    const result = await ChatService.unhideConversationMessages(a, b);
+    res.json(result);
+  } catch (e) { next(e); }
+});
+
 router.get('/', requireAuth, async (req, res, next) => {
   try {
     const userId = (req as any).user.id as string;

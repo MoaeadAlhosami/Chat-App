@@ -27,14 +27,14 @@ export async function updateLastSeen(userId: string, lastSeen: number = Date.now
   await redis.hset(keyUser(userId), { lastSeen } as any);
 }
 
-export async function listUsersMinimal(): Promise<Array<Pick<User, 'id' | 'username' | 'lastSeen'>>> {
+export async function listUsersMinimal(): Promise<Array<Pick<User, 'id' | 'username' | 'avatarUrl' | 'lastSeen'>>> {
   // Small-scale approach using KEYS. For large scale, maintain an index set.
   const keys = (await (redis as any).keys?.('user:*')) as string[] | undefined;
   const ids: string[] = (keys || []).map((k) => k.replace('user:', ''));
-  const users: Array<Pick<User, 'id' | 'username' | 'lastSeen'>> = [];
+  const users: Array<Pick<User, 'id' | 'username' | 'avatarUrl' | 'lastSeen'>> = [];
   for (const id of ids) {
     const u = await redis.hgetall<User>(keyUser(id));
-    if (u && (u as any).id) users.push({ id: (u as any).id, username: (u as any).username, lastSeen: (u as any).lastSeen });
+    if (u && (u as any).id) users.push({ id: (u as any).id, username: (u as any).username, avatarUrl: (u as any).avatarUrl, lastSeen: (u as any).lastSeen });
   }
   return users;
 }

@@ -29,7 +29,12 @@ export function initSocket(io: IOServer) {
   nsp.on('connection', async (socket) => {
     const userId = (socket.data as any).userId as string;
     await addOnline(userId);
+    
+    // Broadcast to all clients that this user is online
     nsp.emit('presence:online', { userId });
+    
+    // Send current user their own connection confirmation
+    socket.emit('presence:connected', { userId });
 
     // lightweight typing relay: authenticated socket emits presence:typing
     socket.on('presence:typing', (p: { convId: string }) => {

@@ -4,8 +4,8 @@ import { getUserById } from '../repositories/userRepo';
 import { AuthRequest } from '../middlewares/auth';
 
 export async function register(req: Request, res: Response) {
-  const { username, password } = req.body as { username: string; password: string };
-  const result = await AuthService.register(username, password);
+  const { username, password, email } = req.body as { username: string; password: string; email?: string };
+  const result = await AuthService.register(username, password, email);
   return res.status(201).json(result);
 }
 
@@ -14,6 +14,8 @@ export async function login(req: Request, res: Response) {
   const result = await AuthService.login(username, password);
   return res.json(result);
 }
+
+// OTP endpoints removed
 
 export async function refresh(req: Request, res: Response) {
   const { refreshToken } = req.body as { refreshToken: string };

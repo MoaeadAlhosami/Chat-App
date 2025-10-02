@@ -14,12 +14,34 @@ export async function getOrCreateConversationId(a: string, b: string): Promise<s
   return convKey(a, b);
 }
 
-export async function listMessages(convId: string, limit = 50): Promise<Message[]> {
+export async function listMessages(convId: string, limit = 50, userId?: string): Promise<Message[]> {
   const ids = await redis.zrange<string[]>(convId, -limit, -1);
   if (!Array.isArray(ids) || ids.length === 0) return [];
+  
+  let hideTimestamp: number | null = null;
+  if (userId) {
+    try {
+      const hideKey = `convHideTime:${userId}:${convId}`;
+      const hideTimeStr = await redis.get(hideKey);
+      if (hideTimeStr) {
+        hideTimestamp = parseInt(hideTimeStr, 10);
+        console.log(`Conversation ${convId} was hidden for user ${userId} at timestamp:`, hideTimestamp);
+      }
+    } catch (error) {
+      console.error(`Failed to get hide timestamp for user ${userId}:`, error);
+    }
+  }
+  
   const messages = await Promise.all(ids.map((id) => redis.hgetall<Message>(msgKey(id))));
   return messages
     .filter((m): m is Message => !!m && Object.keys(m).length > 0)
+    .filter((m) => {
+      // If conversation was hidden and message was sent before hide time, hide it
+      if (hideTimestamp && m.createdAt < hideTimestamp) {
+        return false;
+      }
+      return true;
+    })
     .map((m: any) => {
       if (typeof m.attachments === 'string') {
         try { m.attachments = JSON.parse(m.attachments); } catch { m.attachments = []; }
@@ -42,6 +64,11 @@ export async function saveMessage(message: Message): Promise<void> {
   });
   await redis.hset(msgKey(message.id), record as any);
   await redis.zadd(message.convId, { score: message.createdAt, member: message.id });
+  
+  // Unhide conversation for both participants when a new message is sent
+  // But DO NOT unhide messages - they should stay hidden if user deleted conversation
+  await unhideConversationForUser(message.convId, message.from);
+  await unhideConversationForUser(message.convId, message.to);
 }
 
 export async function markDelivered(messageId: string, ts: number): Promise<void> {
@@ -83,12 +110,32 @@ export async function listUserConversations(userId: string): Promise<string[]> {
   // Small-scale: scan keys conv:* and filter
   const keys = (await (redis as any).keys?.('conv:*')) as string[] | undefined;
   const convs: string[] = [];
+  const hiddenKey = `convHidden:${userId}`;
+  
+  let hidden: Set<string>;
+  try {
+    if (redis.smembers) {
+      const hiddenArray = await redis.smembers(hiddenKey);
+      hidden = new Set<string>(hiddenArray || []);
+    } else {
+      const hiddenArray = await ((redis as any).smembers?.(hiddenKey) as Promise<string[]>) || [];
+      hidden = new Set<string>(hiddenArray);
+    }
+    console.log(`Hidden conversations for user ${userId}:`, Array.from(hidden));
+  } catch (error) {
+    console.error(`Failed to get hidden conversations for user ${userId}:`, error);
+    hidden = new Set<string>();
+  }
+  
   for (const k of keys || []) {
     const parts = k.split(':');
     const a = parts[1];
     const b = parts[2];
-    if (a === userId || b === userId) convs.push(k);
+    if ((a === userId || b === userId) && !hidden.has(k)) {
+      convs.push(k);
+    }
   }
+  console.log(`User ${userId} conversations (after filtering hidden):`, convs);
   return convs;
 }
 
@@ -121,6 +168,74 @@ export async function setLastRead(convId: string, userId: string, ts: number): P
   const cur = Number((await redis.get(key)) || 0);
   if (ts > cur) {
     await redis.set(key, String(ts));
+  }
+}
+
+export async function hideConversationForUser(convId: string, userId: string): Promise<{ ok: true }> {
+  const key = `convHidden:${userId}`;
+  console.log(`Hiding conversation ${convId} for user ${userId}`);
+  try {
+    if (redis.sadd) {
+      await redis.sadd(key, convId);
+    } else {
+      // Fallback for different Redis client versions
+      await (redis as any).sadd(key, convId);
+    }
+    console.log(`Successfully hidden conversation ${convId} for user ${userId}`);
+  } catch (error) {
+    console.error(`Failed to hide conversation:`, error);
+    throw error;
+  }
+  return { ok: true };
+}
+
+export async function unhideConversationForUser(convId: string, userId: string): Promise<void> {
+  const key = `convHidden:${userId}`;
+  console.log(`Unhiding conversation ${convId} for user ${userId}`);
+  try {
+    if (redis.srem) {
+      await redis.srem(key, convId);
+    } else {
+      await (redis as any).srem(key, convId);
+    }
+    console.log(`Successfully unhidden conversation ${convId} for user ${userId}`);
+  } catch (error) {
+    console.error(`Failed to unhide conversation:`, error);
+  }
+}
+
+export async function hideAllMessagesForUser(convId: string, userId: string): Promise<{ ok: true }> {
+  console.log(`Hiding all messages in conversation ${convId} for user ${userId}`);
+  try {
+    const hideKey = `convHideTime:${userId}:${convId}`;
+    const hideTimestamp = Date.now();
+    
+    // Store the timestamp when conversation was hidden
+    await redis.set(hideKey, hideTimestamp.toString());
+    
+    console.log(`Successfully set hide timestamp ${hideTimestamp} for user ${userId} in conversation ${convId}`);
+    return { ok: true };
+  } catch (error) {
+    console.error(`Failed to hide messages:`, error);
+    throw error;
+  }
+}
+
+export async function unhideAllMessagesForUser(convId: string, userId: string): Promise<void> {
+  console.log(`Unhiding all messages in conversation ${convId} for user ${userId}`);
+  try {
+    const hideKey = `convHideTime:${userId}:${convId}`;
+    
+    // Delete the hide timestamp for this user and conversation
+    if (redis.del) {
+      await redis.del(hideKey);
+    } else {
+      await (redis as any).del(hideKey);
+    }
+    
+    console.log(`Successfully removed hide timestamp for user ${userId} in conversation ${convId}`);
+  } catch (error) {
+    console.error(`Failed to unhide messages:`, error);
   }
 }
 

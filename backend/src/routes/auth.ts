@@ -18,6 +18,7 @@ router.post('/refresh', validate(refreshSchema), (req, res, next) => {
   ctrl.refresh(req, res).catch(next);
 });
 
+
 router.get('/me', requireAuth, (req, res, next) => {
   ctrl.me(req as any, res).catch(next);
 });

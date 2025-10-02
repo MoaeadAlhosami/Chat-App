@@ -2,12 +2,15 @@ import { List, Tooltip, Dropdown, Image, message } from 'antd';
 import { useRef, useMemo, useState } from 'react';
 import { useIntersectionObserver } from '../../utils/useIntersectionObserver';
 import type { ChatMessage } from './api';
+import { deriveAesKey, decryptText } from './crypto';
 import { http } from '../../config/http';
 import { baseURL } from '../../config/http';
 import { API } from '../../config/endpoints';
 import { useQueryClient } from '@tanstack/react-query';
 import AudioPlayer from './AudioPlayer';
 import { fixCorruptedFilename, encodeFilename } from '../../utils/encoding';
+import { getDerivedKeyForPeer } from './e2ee';
+import { fromB64, decryptBytes, importAesKey } from './crypto';
 
 function formatTime(ts?: number) {
   if (!ts) return '';
@@ -90,6 +93,38 @@ export default function MessageItem({ m, isOwn, convId, onSeen, selectionMode, s
   const images = m.attachments?.filter(a => a.mime?.startsWith('image/')) || [];
   const files = m.attachments?.filter(a => !a.mime?.startsWith('image/') && !a.mime?.startsWith('video/') && !a.mime?.startsWith('audio/')) || [];
   const hasMultipleImages = images.length > 1;
+  // Cache decrypted object URLs per attachment
+  const [decUrlMap, setDecUrlMap] = useState<Record<string, string>>({});
+
+  // Pre-decrypt media for inline preview (images/videos/audios)
+  useMemo(() => {
+    (async () => {
+      const peerId = isOwn ? m.to : m.from;
+      const convKey = await getDerivedKeyForPeer(peerId);
+      if (!convKey) return;
+      const process = async (att: any, key: string) => {
+        if (!att || !att.iv || !att.keyWrap) return;
+        if (decUrlMap[key]) return;
+        try {
+          const [kwIv, wrappedB64] = (att.keyWrap as string).split(':');
+          const wrapped = fromB64(wrappedB64);
+          const rawKeyBuf = await decryptBytes(convKey, kwIv, wrapped.buffer as ArrayBuffer);
+          const fileKey = await importAesKey(new Uint8Array(rawKeyBuf));
+          const srcUrl = (att.encUrl || att.url);
+          const resp = await fetch(srcUrl);
+          const encBuf = await resp.arrayBuffer();
+          const plainBuf = await decryptBytes(fileKey, att.iv, encBuf);
+          const blob = new Blob([plainBuf], { type: att.mime || 'application/octet-stream' });
+          const url = URL.createObjectURL(blob);
+          setDecUrlMap((prev) => ({ ...prev, [key]: url }));
+        } catch {}
+      };
+      images.forEach((a: any, idx) => process(a, `img-${idx}`));
+      (m.attachments || []).filter((a: any) => a.mime?.startsWith('video/')).forEach((a: any, idx: number) => process(a, `vid-${idx}`));
+      (m.attachments || []).filter((a: any) => a.mime?.startsWith('audio/')).forEach((a: any, idx: number) => process(a, `aud-${idx}`));
+    })();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [m.id]);
   const hasMultipleFiles = files.length > 1;
   
   // Dynamic menu items based on context
@@ -174,10 +209,27 @@ ${isPdf || isText ? `<iframe class="content" src="${objectUrl}"></iframe>` : ''}
   // Download functions
   const downloadSingleImage = async (imageIndex: number) => {
     try {
-      const image = images[imageIndex];
+      const image: any = images[imageIndex];
       if (!image) return;
       const fileName = fixCorruptedFilename(image.name || image.url?.split('/').pop() || 'image');
-      await downloadFromBackend(image.url || '', fileName);
+      if (image.iv && image.keyWrap) {
+        const peerId = isOwn ? m.to : m.from;
+        const convKey = await getDerivedKeyForPeer(peerId);
+        if (!convKey) throw new Error('Missing conversation key');
+        const [kwIv, wrappedB64] = (image.keyWrap as string).split(':');
+        const wrapped = fromB64(wrappedB64);
+        const rawKeyBuf = await decryptBytes(convKey, kwIv, wrapped.buffer as ArrayBuffer);
+        const fileKey = await importAesKey(new Uint8Array(rawKeyBuf));
+        const absUrl = (image.encUrl || image.url);
+        const resp = await fetch(absUrl);
+        const encBuf = await resp.arrayBuffer();
+        const plainBuf = await decryptBytes(fileKey, image.iv, encBuf);
+        const blob = new Blob([plainBuf], { type: image.mime || 'application/octet-stream' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a'); a.href = url; a.download = fileName; a.click(); URL.revokeObjectURL(url);
+      } else {
+        await downloadFromBackend(image.url || '', fileName);
+      }
       message.success(`Downloading ${fileName}`);
     } catch (error) {
       console.error('Download error:', error);
@@ -187,10 +239,26 @@ ${isPdf || isText ? `<iframe class="content" src="${objectUrl}"></iframe>` : ''}
 
   const downloadSingleFile = async (fileIndex: number) => {
     try {
-      const file = files[fileIndex];
+      const file: any = files[fileIndex];
       if (!file) return;
       const fileName = fixCorruptedFilename(file.name || file.url?.split('/').pop() || 'file');
-      await downloadFromBackend(file.url || '', fileName);
+      if (file.iv && file.keyWrap) {
+        const peerId = isOwn ? m.to : m.from;
+        const convKey = await getDerivedKeyForPeer(peerId);
+        if (!convKey) throw new Error('Missing conversation key');
+        const [kwIv, wrappedB64] = (file.keyWrap as string).split(':');
+        const wrapped = fromB64(wrappedB64);
+        const rawKeyBuf = await decryptBytes(convKey, kwIv, wrapped.buffer as ArrayBuffer);
+        const fileKey = await importAesKey(new Uint8Array(rawKeyBuf));
+        const resp = await fetch(file.encUrl || file.url);
+        const encBuf = await resp.arrayBuffer();
+        const plainBuf = await decryptBytes(fileKey, file.iv, encBuf);
+        const blob = new Blob([plainBuf], { type: file.mime || 'application/octet-stream' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a'); a.href = url; a.download = fileName; a.click(); URL.revokeObjectURL(url);
+      } else {
+        await downloadFromBackend(file.url || '', fileName);
+      }
       message.success(`Downloading ${fileName}`);
     } catch (error) {
       console.error('Download error:', error);
@@ -201,10 +269,27 @@ ${isPdf || isText ? `<iframe class="content" src="${objectUrl}"></iframe>` : ''}
   const downloadAllImages = async () => {
     try {
       for (let index = 0; index < images.length; index++) {
-        const image = images[index];
+        const image: any = images[index];
         try {
           const fileName = fixCorruptedFilename(image.name || image.url?.split('/').pop() || `image-${index + 1}`);
-          await downloadFromBackend(image.url || '', fileName);
+          if (image.iv && image.keyWrap) {
+            const peerId = isOwn ? m.to : m.from;
+            const convKey = await getDerivedKeyForPeer(peerId);
+            if (!convKey) continue;
+            const [kwIv, wrappedB64] = (image.keyWrap as string).split(':');
+            const wrapped = fromB64(wrappedB64);
+            const rawKeyBuf = await decryptBytes(convKey, kwIv, wrapped.buffer as ArrayBuffer);
+            const fileKey = await importAesKey(new Uint8Array(rawKeyBuf));
+            const absUrl = (image.encUrl || image.url);
+            const resp = await fetch(absUrl);
+            const encBuf = await resp.arrayBuffer();
+            const plainBuf = await decryptBytes(fileKey, image.iv, encBuf);
+            const blob = new Blob([plainBuf], { type: image.mime || 'application/octet-stream' });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a'); a.href = url; a.download = fileName; a.click(); URL.revokeObjectURL(url);
+          } else {
+            await downloadFromBackend(image.url || '', fileName);
+          }
           // small spacing to keep browsers happy
           // eslint-disable-next-line no-await-in-loop
           await new Promise((r) => setTimeout(r, 120));
@@ -242,14 +327,10 @@ ${isPdf || isText ? `<iframe class="content" src="${objectUrl}"></iframe>` : ''}
         }
       }
     } else if (key === 'download-all') {
-      // Show confirmation dialog
-      if (confirm(`Download all ${images.length} images as separate files?`)) {
-        downloadAllImages();
-      }
+      downloadAllImages();
     } else if (key === 'del-me') {
       (window as any).dispatchEvent(new CustomEvent('delete-messages', { detail: { ids: [m.id], scope: 'me' } }));
     } else if (key === 'del-both') {
-      if (!confirm('Delete this message for both sides?')) return;
       (window as any).dispatchEvent(new CustomEvent('delete-messages', { detail: { ids: [m.id], scope: 'both' } }));
     }
   };
@@ -258,11 +339,14 @@ ${isPdf || isText ? `<iframe class="content" src="${objectUrl}"></iframe>` : ''}
       <div 
         ref={ref} 
         data-message-id={m.id} 
-        className={`px-3 py-2 rounded-md inline-block w-fit max-w-[70%] overflow-hidden ${isOwn ? 'bg-primary/20' : 'bg-muted/20'}`}
+        className={`relative px-3 py-2 max-w-[75%] sm:max-w-[60%] overflow-hidden ${
+          isOwn 
+            ? 'bg-gradient-to-br from-purple-500 to-purple-600 text-white rounded-2xl rounded-br-md' 
+            : 'bg-white dark:bg-gray-700 text-gray-900 dark:text-gray-100 rounded-2xl rounded-bl-md shadow-sm border border-gray-200 dark:border-gray-600'
+        }`}
         onContextMenu={(e) => {
           if (!isMedia) return;
           e.preventDefault();
-          // If right-click happened on an image item, do not override its context
           const targetEl = e.target as HTMLElement;
           const onImage = !!targetEl.closest('[data-role="chat-image-item"]');
           const onFile = !!targetEl.closest('[data-role="chat-file-item"]');
@@ -272,9 +356,27 @@ ${isPdf || isText ? `<iframe class="content" src="${objectUrl}"></iframe>` : ''}
           setSelectedFileIndex(null);
         }}
       >
+        {/* Tail for bubble */}
+        <div className={`absolute ${isOwn ? '-right-1 bottom-0' : '-left-1 bottom-0'} w-3 h-3 ${
+          isOwn 
+            ? 'bg-purple-600' 
+            : 'bg-white dark:bg-gray-700 border-r border-b border-gray-200 dark:border-gray-600'
+        } transform rotate-45`} />
         {selectionMode ? (
           <label className="flex items-center gap-2 mb-1 select-none cursor-pointer">
-            <input type="checkbox" checked={!!selected} onChange={() => onToggleSelect?.(m.id)} />
+            <div className="relative inline-flex items-center justify-center">
+              <input 
+                type="checkbox" 
+                checked={!!selected} 
+                onChange={() => onToggleSelect?.(m.id)} 
+                className="appearance-none w-5 h-5 rounded-full border-2 border-purple-400 checked:bg-purple-500 checked:border-purple-600 transition-colors cursor-pointer" 
+              />
+              {selected && (
+                <svg className="absolute w-3 h-3 text-white pointer-events-none" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={3} d="M5 13l4 4L19 7" />
+                </svg>
+              )}
+            </div>
             <span className="text-xs opacity-70">Select</span>
           </label>
         ) : null}
@@ -298,20 +400,42 @@ ${isPdf || isText ? `<iframe class="content" src="${objectUrl}"></iframe>` : ''}
             </div>
           </div>
         ) : null}
-        {m.text ? (
+        {(m.text || m.enc) && !isDeletedForMe ? (
           <div className="text-sm whitespace-pre-wrap break-words break-all">
             {(() => {
               const q = (highlightQuery || '').trim();
-              if (!q) return m.text as any;
-              try {
-                const parts = m.text!.split(new RegExp(`(${q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')})`, 'gi'));
-                return parts.map((p, idx) => p.toLowerCase() === q.toLowerCase()
-                  ? <mark key={idx} className="bg-yellow-300/60 text-current rounded px-0.5">{p}</mark>
-                  : <span key={idx}>{p}</span>
-                );
-              } catch {
-                return m.text as any;
+              const render = (val: string) => {
+                if (!q) return val as any;
+                try {
+                  const parts = val.split(new RegExp(`(${q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')})`, 'gi'));
+                  return parts.map((p, idx) => p.toLowerCase() === q.toLowerCase()
+                    ? <mark key={idx} className="bg-yellow-300/60 text-current rounded px-0.5">{p}</mark>
+                    : <span key={idx}>{p}</span>
+                  );
+                } catch { return val as any; }
+              };
+              if (m.text) return render(m.text);
+              if (m.enc) {
+                // Best-effort decrypt using keys in localStorage
+                try {
+                  const privRaw = localStorage.getItem('e2ee_priv');
+                  const peerId = isOwn ? m.to : m.from;
+                  const peerKeyRaw = localStorage.getItem(`e2ee_peer_${peerId}`) || localStorage.getItem('e2ee_pub');
+                  if (privRaw && peerKeyRaw) {
+                    const priv = JSON.parse(privRaw);
+                    const peerPub = JSON.parse(peerKeyRaw);
+                    return (async () => {
+                      try {
+                        const key = await deriveAesKey(priv, peerPub);
+                        const pt = await decryptText(key, m.enc!.iv, m.enc!.ct);
+                        return render(pt);
+                      } catch { return '[encrypted]' as any; }
+                    })() as any;
+                  }
+                } catch {}
+                return '[encrypted]' as any;
               }
+              return null as any;
             })()}
           </div>
         ) : null}
@@ -334,9 +458,11 @@ ${isPdf || isText ? `<iframe class="content" src="${objectUrl}"></iframe>` : ''}
                         images.length === 3 ? 'grid-cols-2' :
                         'grid-cols-2'
                       } max-w-[320px]`}>
-                        {images.map((a, idx) => {
-                          const absoluteUrl = (a.url?.startsWith('http') ? a.url : (baseURL.replace(/\/$/, '') + a.url));
-                          const fileName = fixCorruptedFilename(a.name || a.url?.split('/').pop() || 'image');
+                        {images.map((a: any, idx) => {
+                          const srcUrl = decUrlMap[`img-${idx}`] || (a.encUrl || a.url);
+                          const absoluteUrl = (srcUrl?.startsWith('http') || srcUrl?.startsWith('blob:') ? srcUrl : (baseURL.replace(/\/$/, '') + srcUrl));
+                          const baseName = (a.encUrl ? (a.name || 'image') : (a.url?.split('/').pop() || 'image'));
+                          const fileName = fixCorruptedFilename(baseName);
                           
                           return (
                             <div 
@@ -391,8 +517,9 @@ ${isPdf || isText ? `<iframe class="content" src="${objectUrl}"></iframe>` : ''}
                   {/* Videos */}
                   {videos.length > 0 && (
                     <div className="flex flex-col gap-1 mb-2">
-                      {videos.map((a, idx) => {
-                        const absoluteUrl = (a.url?.startsWith('http') ? a.url : (baseURL.replace(/\/$/, '') + a.url));
+                      {videos.map((a: any, idx) => {
+                        const srcUrl = decUrlMap[`vid-${idx}`] || (a.encUrl || a.url);
+                        const absoluteUrl = (srcUrl?.startsWith('http') || srcUrl?.startsWith('blob:') ? srcUrl : (baseURL.replace(/\/$/, '') + srcUrl));
                         return (
                           <video 
                             key={idx} 
@@ -408,27 +535,39 @@ ${isPdf || isText ? `<iframe class="content" src="${objectUrl}"></iframe>` : ''}
                   {/* Audio */}
                   {audios.length > 0 && (
                     <div className="flex flex-col gap-1 mb-2">
-                      {audios.map((a, idx) => {
-                        const absoluteUrl = (a.url?.startsWith('http') ? a.url : (baseURL.replace(/\/$/, '') + a.url));
-                        return <AudioPlayer key={idx} src={absoluteUrl} />;
+                      {audios.map((a: any, idx) => {
+                        const srcUrl = decUrlMap[`aud-${idx}`] || (a.encUrl || a.url);
+                        const absoluteUrl = (srcUrl?.startsWith('http') || srcUrl?.startsWith('blob:') ? srcUrl : (baseURL.replace(/\/$/, '') + srcUrl));
+                        return <AudioPlayer key={`${m.id}-aud-${idx}-${absoluteUrl}`} src={absoluteUrl} />;
                       })}
                     </div>
                   )}
 
                   {/* Files */}
                   {files.length > 0 && (
-                    <div className="flex flex-col gap-1">
-                      {files.map((file, idx) => {
-                        const absoluteUrl = (file.url?.startsWith('http') ? file.url : (baseURL.replace(/\/$/, '') + file.url));
-                        const fileName = fixCorruptedFilename(file.name || file.url?.split('/').pop() || 'file');
+                    <div className="flex flex-col gap-2">
+                      {files.map((file: any, idx) => {
+                        const srcUrl = (file.encUrl || file.url);
+                        const absoluteUrl = (srcUrl?.startsWith('http') ? srcUrl : (baseURL.replace(/\/$/, '') + srcUrl));
+                        // Prefer the original provided name if present; fix encoding only for corrupted backend names
+                        const baseName = (file.name || file.url?.split('/').pop() || 'file');
+                        const fileName = fixCorruptedFilename(baseName);
+                        
+                        // Get file extension for icon
+                        const ext = fileName.split('.').pop()?.toLowerCase() || '';
+                        const getFileIcon = () => {
+                          if (['pdf'].includes(ext)) return '📄';
+                          if (['doc', 'docx'].includes(ext)) return '📝';
+                          if (['xls', 'xlsx'].includes(ext)) return '📊';
+                          if (['ppt', 'pptx'].includes(ext)) return '📋';
+                          if (['zip', 'rar', '7z'].includes(ext)) return '🗜️';
+                          return '📎';
+                        };
                         
                         return (
-                          <a
+                          <div
                             key={idx}
-                            href={absoluteUrl}
-                            target="_blank" 
-                            rel="noreferrer" 
-                            className="text-xs underline break-all hover:text-blue-600 dark:hover:text-blue-400 p-1 border rounded bg-gray-50 dark:bg-gray-800"
+                            className="flex items-center gap-3 p-3 bg-gray-50 dark:bg-gray-800 rounded-lg border border-gray-200 dark:border-gray-700 hover:bg-gray-100 dark:hover:bg-gray-700 transition-colors cursor-pointer group"
                             onContextMenu={(e) => {
                               e.preventDefault();
                               setContextMenuTarget('file');
@@ -436,13 +575,25 @@ ${isPdf || isText ? `<iframe class="content" src="${objectUrl}"></iframe>` : ''}
                             }}
                             data-role="chat-file-item"
                             onClick={(e) => {
-                              // فتح في تبويب جديد دون تنزيل تلقائي من المتصفح
                               e.preventDefault();
                               openInViewer(absoluteUrl, fileName, file.mime || null);
                             }}
                           >
-                            📎 {fileName}
-                          </a>
+                            <div className="text-2xl">{getFileIcon()}</div>
+                            <div className="flex-1 min-w-0">
+                              <div className="text-sm font-medium text-gray-900 dark:text-gray-100 truncate">
+                                {fileName}
+                              </div>
+                              <div className="text-xs text-gray-500 dark:text-gray-400">
+                                {file.size ? `${(file.size / 1024).toFixed(1)} KB` : 'File'}
+                              </div>
+                            </div>
+                            <div className="text-gray-400 group-hover:text-gray-600 dark:group-hover:text-gray-300 transition-colors">
+                              <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14" />
+                              </svg>
+                            </div>
+                          </div>
                         );
                       })}
                     </div>
@@ -454,18 +605,24 @@ ${isPdf || isText ? `<iframe class="content" src="${objectUrl}"></iframe>` : ''}
         ) : null}
           </>
         )}
-        <div className="text-[10px] opacity-70 flex items-center gap-1">
-          {new Date(m.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
-          {m.editedAt ? <span className="italic">(edited)</span> : null}
+        <div className={`text-[10px] mt-2 flex items-center gap-1 justify-end ${
+          isOwn ? 'text-purple-100' : 'text-gray-500 dark:text-gray-400'
+        }`}>
+          <span>{new Date(m.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
+          {m.editedAt ? <span className="italic opacity-80">edited</span> : null}
           {isOwn ? (
-            <span>
+            <span className="ml-1">
               {m.seenAt ? (
-                <Tooltip title={`Seen ${formatTime(m.seenAt)}`}><span>✓✓</span></Tooltip>
+                <Tooltip title={`Seen ${formatTime(m.seenAt)}`}>
+                  <span className="text-purple-200">✓✓</span>
+                </Tooltip>
               ) : m.deliveredAt ? (
-                <Tooltip title={`Delivered ${formatTime(m.deliveredAt)}`}><span>✓</span></Tooltip>
+                <Tooltip title={`Delivered ${formatTime(m.deliveredAt)}`}>
+                  <span className="text-purple-300">✓</span>
+                </Tooltip>
               ) : m.pending ? (
-                <span className="inline-block w-3 h-3 border-2 border-current border-t-transparent rounded-full animate-spin" />
-              ) : ''}
+                <span className="inline-block w-2 h-2 border border-current border-t-transparent rounded-full animate-spin opacity-60" />
+              ) : null}
             </span>
           ) : null}
         </div>

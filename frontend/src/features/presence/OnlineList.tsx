@@ -27,7 +27,8 @@ export default function OnlineList({ meId }: { meId: string }) {
   const convList = useQuery({
     queryKey: ['conversations'],
     queryFn: async () => (await http.get<{ conversations: Array<{ convId: string; last: any; unread: number }> }>(API.conversations.list)).data.conversations,
-    refetchInterval: 15000
+    refetchInterval: 30000, // Reduced frequency
+    staleTime: 10000 // Consider data fresh for 10 seconds
   });
 
   // تحديث فوري بعد ضبط آخر قراءة
@@ -69,12 +70,22 @@ export default function OnlineList({ meId }: { meId: string }) {
                 <span className="text-[10px] opacity-70 max-w-[160px] truncate">
                   {convList.data?.find((c) => c.convId.includes(u.id))?.last?.text || ''}
                 </span>
+                {!onlineUserIds.includes(u.id) && u.lastSeen && (
+                  <span className="text-[9px] opacity-50">
+                    Last seen: {formatLastSeen(u.lastSeen)}
+                  </span>
+                )}
               </div>
-              <Badge color={onlineUserIds.includes(u.id) ? 'green' : 'gray'} />
-              {(() => {
-                const c = convList.data?.find((c) => c.convId.includes(u.id));
-                return c?.unread ? <span className="text-xs bg-primary/20 px-2 rounded-full">{c.unread}</span> : null;
-              })()}
+              <div className="flex flex-col items-end gap-1">
+                <Badge color={onlineUserIds.includes(u.id) ? 'green' : 'gray'} />
+                {onlineUserIds.includes(u.id) && (
+                  <span className="text-[9px] text-green-600 font-medium">Online</span>
+                )}
+                {(() => {
+                  const c = convList.data?.find((c) => c.convId.includes(u.id));
+                  return c?.unread ? <span className="text-xs bg-primary/20 px-2 rounded-full">{c.unread}</span> : null;
+                })()}
+              </div>
             </div>
           </List.Item>
         )}
@@ -83,4 +94,17 @@ export default function OnlineList({ meId }: { meId: string }) {
   );
 }
 
+function formatLastSeen(timestamp: number): string {
+  const now = Date.now();
+  const diff = now - timestamp;
+  const minutes = Math.floor(diff / (1000 * 60));
+  const hours = Math.floor(diff / (1000 * 60 * 60));
+  const days = Math.floor(diff / (1000 * 60 * 60 * 24));
+  
+  if (minutes < 1) return 'Just now';
+  if (minutes < 60) return `${minutes}m ago`;
+  if (hours < 24) return `${hours}h ago`;
+  if (days < 7) return `${days}d ago`;
+    return new Date(timestamp).toLocaleDateString();
+  }
 

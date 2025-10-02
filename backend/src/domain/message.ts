@@ -3,7 +3,14 @@ export type Message = {
   convId: string;
   from: string;
   to: string;
-  text?: string;
+  text?: string; // plaintext (legacy)
+  enc?: {
+    v: number; // version
+    alg: 'AES-GCM';
+    iv: string; // base64
+    ct: string; // base64 ciphertext
+    aad?: string; // optional associated data
+  };
   attachments?: unknown;
   replyToId?: string;
   createdAt: number;

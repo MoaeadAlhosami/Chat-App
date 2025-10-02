@@ -30,16 +30,39 @@ export function usePresence() {
   useEffect(() => {
     connectSocket();
     const s = getSocket();
-    const onOnline = (p: { userId: string }) => dispatch(userOnline(p.userId));
-    const onOffline = (p: { userId: string }) => dispatch(userOffline(p.userId));
-    // typing event passthrough; UI components can subscribe to Redux or local state as needed
-    s.on('presence:typing', () => {});
-    // re-auth on connect using latest token (ts-ignore for manager auth typing)
-    // @ts-ignore
-    s.io.opts.auth = { token: (window.localStorage.getItem('access_token') || '') };
+    
+    const onOnline = (p: { userId: string }) => {
+      dispatch(userOnline(p.userId));
+    };
+    
+    const onOffline = (p: { userId: string }) => {
+      dispatch(userOffline(p.userId));
+    };
+    
+    const onConnect = () => {
+      // Re-fetch online users when reconnected
+      setTimeout(async () => {
+        try {
+          const { data } = await http.get<{ userIds: string[] }>(API.users.online);
+          dispatch(setOnlineIds(data.userIds));
+        } catch (err) {
+          console.error('Failed to refresh online users:', err);
+        }
+      }, 500);
+    };
+    
+    const onDisconnect = () => {
+      // Handle disconnection if needed
+    };
+    
+    s.on('connect', onConnect);
+    s.on('disconnect', onDisconnect);
     s.on('presence:online', onOnline);
     s.on('presence:offline', onOffline);
+    
     return () => {
+      s.off('connect', onConnect);
+      s.off('disconnect', onDisconnect);
       s.off('presence:online', onOnline);
       s.off('presence:offline', onOffline);
       disconnectSocket();
